@@ -18,3 +18,7 @@ Added duration bin boundaries, Wilson 95% intervals, a page count–duration che
 Added the data description, data-quality checks (duplicate rows, very long durations), pooling of sparse traffic types, the baseline model equation, and the fitted baseline with GVIFs; the report now knits to PDF. (Lutong Zou, 11/17)
 
 The [group proposal](https://docs.google.com/document/d/1fuHlRmEPYQq1Zvb7D94DZxCQpCXNZKgZl3D_x3Gcfjk/edit?tab=t.0) describes the later model. Data provenance and attribution are in [data/README.md](data/README.md).
+
+## Final paper
+
+`paper.Rmd` knits to `paper.pdf` with the Springer Nature `sn-jnl` class (`sn-jnl.cls` and `springer/template.tex`, taken from the rticles package). Render with `rmarkdown::render("paper.Rmd")` from the repository root. The LaTeX packages `setspace`, `sttools`, `threeparttable`, `appendix`, and `wrapfig` must be installed. The first render takes about 10 minutes because of the parametric bootstrap; later renders reuse the knitr cache.

@@ -1,29 +1,56 @@
 ---
 title: "Browsing Time and Purchase Conversion for New and Returning Visitors to an Online Store"
-author: "Yichao Zhou, Yide Bian, Vica Yu, Lutong Zou, Jialing Deng"
-date: "Stat 139 Final Project, December 2026"
 abstract: |
   Online retailers track how long visitors spend on product pages, and longer browsing is usually linked to a higher chance of purchase. We ask whether this link is the same for first-time and returning visitors. Using 12,245 sessions from the UCI Online Shoppers Purchasing Intention dataset, we fit logistic regressions of purchase on log product-page time, visitor type, and their interaction, adjusting for page count, month, weekend, and traffic source. Our pre-specified test of a common log-duration slope finds no difference between visitor types (likelihood ratio p = 0.94; ratio of odds ratios 1.00, 95% CI 0.89 to 1.12). Diagnostics, however, showed that a single log-linear slope does not describe new visitors well. In an exploratory analysis that was not pre-specified, we gave zero-duration sessions their own level and let the duration curve differ by visitor type through a natural spline. A common curve shape is rejected (p = 0.013; p = 0.006 when the zero-duration level is also allowed to differ), and AIC prefers the group-specific curves, although BIC and cross-validation do not clearly favor them. Holding the number of product pages fixed, the two groups' odds rise at similar rates over most of the range, but new visitors' odds rise more steeply between about 4 and 11 minutes of product browsing. The difference is therefore in the shape of the association, not in an average slope, and it needs confirmation on other data. The results are associational and come from a single store.
-
-  *Keywords:* logistic regression, interaction, clickstream, natural splines, e-commerce
-keywords: "logistic regression, interaction, clickstream, natural splines, e-commerce"
 output:
   pdf_document:
-    number_sections: true
+    template: springer/template.tex
     fig_caption: true
-geometry: margin=1in
-fontsize: 11pt
+    keep_tex: false
+classoptions:
+  - pdflatex
+  - sn-basic
+titlerunning: "Browsing Time and Purchase Conversion by Visitor Type"
+authors:
+  - firstname: Yichao
+    lastname: Zhou
+    affiliation: 1
+  - firstname: Yide
+    lastname: Bian
+    affiliation: 1
+  - firstname: Vica
+    lastname: Yu
+    affiliation: 1
+  - firstname: Lutong
+    lastname: Zou
+    affiliation: 1
+  - firstname: Jialing
+    lastname: Deng
+    affiliation: 1
+affiliations:
+  - number: 1
+    info:
+      orgname: Harvard University
+    address:
+      city: Cambridge
+      state: MA
+      country: USA
+keywords:
+  - logistic regression
+  - interaction
+  - clickstream
+  - natural splines
+  - e-commerce
+pandoc321: true
 header-includes:
-  - \usepackage{booktabs}
   - \usepackage{float}
   - \floatplacement{figure}{H}
-  - \usepackage{fvextra}
-  - \DefineVerbatimEnvironment{Highlighting}{Verbatim}{breaklines,commandchars=\\\{\}}
 ---
 
 ```{r setup, include=FALSE}
 knitr::opts_chunk$set(echo = FALSE, warning = FALSE, message = FALSE,
-                      fig.width = 7, fig.height = 3.6, fig.align = "center")
+                      fig.width = 7, fig.height = 3.6, fig.align = "center",
+                      out.width = "\\linewidth")
 library(splines)
 set.seed(139)
 pct <- function(x, k = 1) sprintf(paste0("%.", k, "f%%"), 100 * x)
@@ -272,8 +299,8 @@ mod_tab <- data.frame(
 cv_pair <- function(m1, m2) { dl <- cv_ll[[m1]] - cv_ll[[m2]]; c(est = mean(dl), se = sd(dl) / sqrt(length(dl))) }
 cv_dif <- cv_pair("M4", "M5"); cv_dif0 <- cv_pair("M0", "M4")
 knitr::kable(mod_tab, booktabs = TRUE, row.names = FALSE, digits = c(0, 0, 1, 1, 1, 4),
-  col.names = c("Model", "Parameters", "Deviance", "AIC", "BIC", "CV log loss"),
-  caption = "\\label{tab:tab2}Model comparison on all 12,245 sessions. All models include page count, month, weekend, and traffic source. CV log loss is the mean out-of-fold negative log-likelihood per session from 10-fold cross-validation (lower is better).")
+  col.names = c("Model", "k", "Deviance", "AIC", "BIC", "CV log loss"),
+  caption = "\\label{tab:tab2}Model comparison on all 12,245 sessions. All models include page count, month, weekend, and traffic source. k is the number of parameters. CV log loss is the mean out-of-fold negative log-likelihood per session from 10-fold cross-validation (lower is better).")
 ```
 
 Table \ref{tab:tab2} compares the candidate models. Replacing the log-linear term with the zero level and spline (M4) lowers AIC by about `r round(AIC(fits$M0) - AIC(fits$M4))` points. Letting the curve shape differ by visitor type lowers the deviance by `r sprintf("%.1f", lrt_shape["LR"])` on 4 degrees of freedom (p = `r sprintf("%.3f", lrt_shape["p"])`). Also letting the zero-duration level differ (M5) gives a joint test with deviance drop `r sprintf("%.1f", lrt_flex["LR"])` on 5 degrees of freedom, p = `r sprintf("%.3f", lrt_flex["p"])` (parametric bootstrap p = `r sprintf("%.3f", boot_p_flex)`). M5 has the lowest AIC. BIC, which charges $\log(12245) \approx 9.4$ per parameter, prefers M4. Cross-validation cannot separate M5 from M4: the difference in log loss is `r sprintf("%.4f", cv_dif["est"])` per session with standard error `r sprintf("%.4f", cv_dif["se"])`. By contrast, the move from M0 to M4 lowers log loss by `r sprintf("%.4f", cv_dif0["est"])` (SE `r sprintf("%.4f", cv_dif0["se"])`). Most of the gain in fit therefore comes from the better duration curve. The evidence that the curve differs between groups rests on the likelihood ratio tests.
