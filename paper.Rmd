@@ -1,0 +1,507 @@
+---
+title: "Browsing Time and Purchase Conversion for New and Returning Visitors to an Online Store"
+author: "Yichao Zhou, Yide Bian, Vica Yu, Lutong Zou, Jialing Deng"
+date: "Stat 139 Final Project, December 2026"
+abstract: |
+  Online retailers track how long visitors spend on product pages, and longer browsing is usually linked to a higher chance of purchase. We ask whether this link is the same for first-time and returning visitors. Using 12,245 sessions from the UCI Online Shoppers Purchasing Intention dataset, we fit logistic regressions of purchase on log product-page time, visitor type, and their interaction, adjusting for page count, month, weekend, and traffic source. Our pre-specified test of a common log-duration slope finds no difference between visitor types (likelihood ratio p = 0.94; ratio of odds ratios 1.00, 95% CI 0.89 to 1.12). Diagnostics, however, showed that a single log-linear slope does not describe new visitors well. In an exploratory analysis that was not pre-specified, we gave zero-duration sessions their own level and let the duration curve differ by visitor type through a natural spline. A common curve shape is rejected (p = 0.013; p = 0.006 when the zero-duration level is also allowed to differ), and AIC prefers the group-specific curves, although BIC and cross-validation do not clearly favor them. Holding the number of product pages fixed, the two groups' odds rise at similar rates over most of the range, but new visitors' odds rise more steeply between about 4 and 11 minutes of product browsing. The difference is therefore in the shape of the association, not in an average slope, and it needs confirmation on other data. The results are associational and come from a single store.
+
+  *Keywords:* logistic regression, interaction, clickstream, natural splines, e-commerce
+keywords: "logistic regression, interaction, clickstream, natural splines, e-commerce"
+output:
+  pdf_document:
+    number_sections: true
+    fig_caption: true
+geometry: margin=1in
+fontsize: 11pt
+header-includes:
+  - \usepackage{booktabs}
+  - \usepackage{float}
+  - \floatplacement{figure}{H}
+  - \usepackage{fvextra}
+  - \DefineVerbatimEnvironment{Highlighting}{Verbatim}{breaklines,commandchars=\\\{\}}
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, warning = FALSE, message = FALSE,
+                      fig.width = 7, fig.height = 3.6, fig.align = "center")
+library(splines)
+set.seed(139)
+pct <- function(x, k = 1) sprintf(paste0("%.", k, "f%%"), 100 * x)
+fmt_p <- function(p) ifelse(p < 0.001, "< 0.001", sprintf("%.3f", p))
+
+d <- read.csv("data/online_shoppers_intention.csv")
+stopifnot(nrow(d) == 12330L, ncol(d) == 18L, !anyNA(d))
+a <- subset(d, VisitorType %in% c("New_Visitor", "Returning_Visitor"))
+a$y <- as.integer(a$Revenue)
+a$New <- as.integer(a$VisitorType == "New_Visitor")
+a$Month <- sub("June", "Jun", a$Month)
+a$Month <- factor(a$Month, levels = intersect(month.abb, a$Month))
+traffic_n <- table(a$TrafficType)
+sparse_traffic <- names(traffic_n)[traffic_n < 50]
+a$Traffic <- factor(ifelse(a$TrafficType %in% sparse_traffic, "Pooled", a$TrafficType))
+a$L <- log1p(a$ProductRelated_Duration)
+a$Z <- as.integer(a$ProductRelated_Duration == 0)
+
+# Natural cubic spline in log(1 + seconds) for sessions with recorded time.
+# Knots at the quartiles of positive durations; zero-duration sessions get
+# basis value 0 and their own level through Z.
+pos <- a$L[a$Z == 0]
+spline_basis <- ns(pos, knots = quantile(pos, c(.25, .5, .75)),
+                   Boundary.knots = range(pos))
+S <- matrix(0, nrow(a), 4, dimnames = list(NULL, paste0("S", 1:4)))
+S[a$Z == 0, ] <- spline_basis
+a <- cbind(a, S)
+basis_at <- function(l) as.numeric(predict(spline_basis, l))
+
+n_new <- sum(a$New); n_ret <- sum(1 - a$New)
+```
+
+```{r models, include=FALSE}
+ctrl <- " + ProductRelated + Month + Weekend + Traffic"
+forms <- list(
+  M0 = "y ~ L + New",
+  M1 = "y ~ L * New",
+  M2 = "y ~ L + I(L^2) + New",
+  M3 = "y ~ L + Z + New",
+  M4 = "y ~ New + Z + S1 + S2 + S3 + S4",
+  M5 = "y ~ New * (Z + S1 + S2 + S3 + S4)")
+forms <- lapply(forms, function(f) as.formula(paste(f, ctrl)))
+fits <- lapply(forms, glm, family = binomial, data = a)
+lrt <- function(m0, m1) {
+  t <- anova(fits[[m0]], fits[[m1]], test = "LRT")
+  c(LR = t$Deviance[2], df = t$Df[2], p = t$`Pr(>Chi)`[2])
+}
+lrt_lin <- lrt("M0", "M1"); lrt_flex <- lrt("M4", "M5")
+lrt_quad <- lrt("M0", "M2"); lrt_zero <- lrt("M0", "M3")
+m4z <- glm(update(forms$M4, . ~ . + New:Z), family = binomial, data = a)
+t_shape <- anova(m4z, fits$M5, test = "LRT")
+lrt_shape <- c(LR = t_shape$Deviance[2], df = t_shape$Df[2], p = t_shape$`Pr(>Chi)`[2])
+b4 <- coef(fits$M1)["L:New"]; se4 <- sqrt(vcov(fits$M1)["L:New", "L:New"])
+ror <- exp(b4 + c(0, -1, 1) * qnorm(.975) * se4)
+or_dur <- exp(coef(fits$M1)["L"]); or_new_mid <- exp(coef(fits$M1)["New"] + b4 * median(pos))
+
+# Heteroskedasticity-robust (HC0 sandwich) covariance, computed directly.
+robust_vcov <- function(m) {
+  X <- model.matrix(m); p <- fitted(m); r <- m$y - p
+  bread <- solve(crossprod(X * sqrt(p * (1 - p))))
+  bread %*% crossprod(X * r) %*% bread
+}
+wald_p <- function(m, V, idx) {
+  b <- coef(m)[idx]
+  W <- drop(t(b) %*% solve(V[idx, idx, drop = FALSE]) %*% b)
+  pchisq(W, length(idx), lower.tail = FALSE)
+}
+flex_terms <- grep("^New:", names(coef(fits$M5)), value = TRUE)
+```
+
+# Introduction and Motivation
+
+Online retailers record what visitors do during a session, and these clickstream records are widely used to predict whether a session will end in a purchase. Path and browsing measures carry real information: in data from an online bookseller, a model of navigation paths identified purchasers after only six page views with far better accuracy than a no-information benchmark (Montgomery et al., 2004), and different kinds of visits (buying, searching, browsing) show different purchase rates (Moe, 2003). Time spent on product pages is one of the simplest such measures, and the original study of our dataset used it, together with other session features, to predict purchase intention in real time (Sakar et al., 2019).
+
+Visitors also differ in experience with the site. Repeat visitors learn: their visits get faster with practice, and sites where this learning is fastest convert best (Johnson, Bellman, & Lohse, 2003). Repeat visits change how many pages people view, but not how long they spend on each page (Bucklin & Sismeiro, 2003), and the threshold for buying can shift as a customer gains experience (Moe & Fader, 2004a). People who visit more often are also more likely to buy (Moe & Fader, 2004b). These findings suggest that the same amount of browsing could mean different things for a first-time visitor, who may still be learning the site, and a returning visitor, who may already know what they want.
+
+We therefore ask: **is product-page browsing time associated with purchase differently for new and returning visitors?** The original study used these data for prediction (Sakar et al., 2019). Our goal is inference about one relationship. Because the two groups have very different baseline purchase rates, gaps on the probability scale can differ across durations even when the log-odds slopes are equal (Ai & Norton, 2003; Mize, 2019). We therefore state the hypothesis on the log-odds scale and use the probability scale only to describe the size of the differences.
+
+# Data and Exploratory Analysis
+
+## Source and sample
+
+The UCI Online Shoppers Purchasing Intention dataset (Sakar & Kastro, 2018) contains 12,330 sessions from one online retailer over one year, and `r pct(mean(d$Revenue))` of them end in a purchase (`Revenue`). The source states that each session belongs to a different user. There is no user identifier to check this, so we treat sessions as independent. Each row records the number of administrative, informational, and product pages viewed and the seconds spent on each type, three Google Analytics metrics (bounce rate, exit rate, page value), the month, a weekend flag, technical codes, the traffic source, and the visitor type. There are no missing values.
+
+We drop the `r sum(d$VisitorType == "Other")` sessions with visitor type "Other", which leaves `r format(nrow(a), big.mark = ",")` sessions (`r format(n_new, big.mark = ",")` new and `r format(n_ret, big.mark = ",")` returning). New visitors buy more often than returning visitors (`r pct(mean(a$y[a$New == 1]))` vs `r pct(mean(a$y[a$New == 0]))`) even though their median product-page time is shorter (`r round(median(a$ProductRelated_Duration[a$New == 1]) / 60, 1)` vs `r round(median(a$ProductRelated_Duration[a$New == 0]) / 60, 1)` minutes). Table \ref{tab:tabdesc} summarizes the two groups.
+
+```{r tabdesc}
+desc <- function(s) {
+  dd <- a[s, ]; q <- function(x) sprintf("%.1f (%.1f, %.1f)", median(x), quantile(x, .25), quantile(x, .75))
+  c(Sessions = format(nrow(dd), big.mark = ","), Purchase = pct(mean(dd$y)),
+    Dur = q(dd$ProductRelated_Duration / 60), Zero = pct(mean(dd$Z)),
+    Pages = q(dd$ProductRelated), Weekend = pct(mean(dd$Weekend)),
+    Nov = pct(mean(dd$Month == "Nov")), May = pct(mean(dd$Month == "May")),
+    T2 = pct(mean(dd$TrafficType == 2)))
+}
+tb <- cbind(desc(a$New == 0), desc(a$New == 1))
+rownames(tb) <- c("Sessions", "Purchase rate", "Product-page minutes, median (IQR)",
+                  "Zero recorded time", "Product pages, median (IQR)", "Weekend",
+                  "November sessions", "May sessions", "Traffic source 2")
+knitr::kable(tb, booktabs = TRUE, col.names = c("Returning", "New"), align = "rr",
+  caption = "\\label{tab:tabdesc}Descriptive statistics by visitor type (analysis sample). November and May are the two busiest months; traffic source 2 is the most common source.")
+```
+
+## Variables
+
+The outcome is `Revenue`. The main predictor is product-page time, which is strongly right-skewed (median `r round(median(a$ProductRelated_Duration) / 60, 1)` minutes, maximum `r round(max(a$ProductRelated_Duration) / 3600, 1)` hours), so we use $\log(1 + \text{seconds})$. We control for the number of product pages, month, weekend, and traffic source. Traffic sources with fewer than 50 sessions (`r length(sparse_traffic)` codes, `r sum(a$Traffic == "Pooled")` sessions) are pooled into one level.
+
+We leave out several strong predictors on purpose. `PageValues` is computed from the value of later transactions, so it partly encodes the outcome. Bounce and exit rates partly record how the session ended. Adjusting for them would remove part of the browsing association we want to study. Region, browser, and operating system have no stated link to the question, and `SpecialDay` is non-zero only in February and May, so it largely duplicates `Month`.
+
+## Data quality
+
+Three features of the data shape the model.
+
+1. **Zero durations.** `r format(sum(a$Z), big.mark = ",")` sessions (`r pct(mean(a$Z))`) record zero product-page time, and `r sum(a$Z == 1 & a$ProductRelated > 0)` of them viewed at least one product page. UCI states that these values are updated when the user takes an action, such as moving from one page to another. This implies, as in Google Analytics, that time on the last page of a session is not recorded. A zero therefore most likely means a very short visit, not the absence of browsing, and these sessions may not follow the same curve as timed sessions. We give them their own level in the flexible model.
+2. **Duplicates and extreme values.** `r sum(duplicated(a[, 1:18]))` rows in the analysis sample exactly duplicate another row. All are one- or two-page bounces with zero duration and no purchase. With this few variables, different users can produce identical rows, so we keep them and check the effect of dropping them. `r sum(a$ProductRelated_Duration > 5 * 3600)` sessions exceed five hours, but they also have hundreds of product pages (`r min(a$ProductRelated[a$ProductRelated_Duration > 5 * 3600])` to `r max(a$ProductRelated[a$ProductRelated_Duration > 5 * 3600])` pages, at most `r with(subset(a, ProductRelated_Duration > 5 * 3600), round(max(ProductRelated_Duration / ProductRelated) / 60, 1))` minutes per page), so they look like long real sessions rather than an idle tab.
+3. **Other quirks.** Bounce and exit rates are capped at 0.2 (their distributions are shown in Figure 5 in the Appendix, with the distribution of log product-page time). The data have no January or April sessions, and "June" is spelled out while other months are abbreviated, which we recode.
+
+```{r fig1, fig.cap = "Observed purchase rate by product-page time, with Wilson 95\\% intervals. The left-most bin is sessions with zero recorded time; the other bins are deciles of positive time (pooled across groups), labeled by their upper bound in minutes. The new-visitor rate is flat up to about 5 minutes, rises steeply to about 15 minutes, then roughly levels off; the returning-visitor rate rises steadily across the whole range."}
+dec <- quantile(pos, seq(0.1, 0.9, 0.1))
+a$bin <- cut(a$L, c(-Inf, 0, dec, Inf), labels = FALSE)
+bin_lab <- c("0", sprintf("%.1f", expm1(dec) / 60), "max")
+wilson <- function(x, n) {
+  z <- qnorm(.975); p <- x / n; den <- 1 + z^2 / n
+  ctr <- (p + z^2 / (2 * n)) / den; hw <- z * sqrt(p * (1 - p) / n + z^2 / (4 * n^2)) / den
+  cbind(p, ctr - hw, ctr + hw)
+}
+par(mar = c(4.2, 4.2, 1, 1))
+plot(NA, xlim = c(0.7, 11.3), ylim = c(0, 0.6), xaxt = "n", yaxt = "n",
+     xlab = "Product-page time (bin upper bound, minutes)", ylab = "Observed purchase rate")
+axis(1, at = 1:11, labels = bin_lab, cex.axis = 0.85)
+axis(2, at = seq(0, 0.6, 0.1), labels = paste0(seq(0, 60, 10), "%"), las = 1)
+cols <- c("#2077A5", "#BD6C2F")
+for (g in 0:1) {
+  s <- a$New == g
+  w <- wilson(tapply(a$y[s], a$bin[s], sum), tapply(a$y[s], a$bin[s], length))
+  x <- 1:11 + c(-0.1, 0.1)[g + 1]
+  arrows(x, w[, 2], x, w[, 3], angle = 90, code = 3, length = 0.03, col = cols[g + 1])
+  lines(x, w[, 1], type = "b", pch = c(16, 17)[g + 1], col = cols[g + 1])
+}
+legend("topleft", c("Returning visitors", "New visitors"), col = cols, pch = c(16, 17),
+       lty = 1, bty = "n")
+```
+
+Figure 1 shows the main pattern before any modeling. Returning visitors' purchase rate rises steadily with browsing time, from about 1% at zero to nearly 30% in the top decile. New visitors' rate stays near 12% for visits up to about 5 minutes, rises to nearly 40% by about 15 minutes, and then roughly levels off (the top decile has only `r sum(a$New == 1 & a$bin == 11)` new-visitor sessions). New visitors with zero recorded time buy about as often as new visitors with a few minutes of browsing, but there are only `r sum(a$New == 1 & a$Z == 1)` such sessions. These are unadjusted rates, and the intervals for new visitors are wide at both ends.
+
+# Methods
+
+## Pre-specified model and test
+
+Our proposal specified the following logistic regression for session $i$:
+$$\text{logit}\Pr(Y_i = 1) = \beta_0 + \beta_1 L_i + \beta_2 \text{New}_i + \beta_4\, \text{New}_i L_i + \beta_3 P_i + \boldsymbol{\gamma}^\top \mathbf{c}_i,$$
+where $Y_i$ indicates purchase, $L_i = \log(1 + \text{seconds on product pages})$, $\text{New}_i$ indicates a new visitor (returning is the reference), $P_i$ is the number of product pages, and $\mathbf{c}_i$ holds dummy variables for month, weekend, and traffic source. Returning visitors' slope is $\beta_1$ and new visitors' slope is $\beta_1 + \beta_4$, so $e^{\beta_4}$ is the ratio of the two groups' odds ratios per unit of $L$. We test $H_0: \beta_4 = 0$ against $H_A: \beta_4 \neq 0$ with a one-degree-of-freedom likelihood ratio (drop-in-deviance) test. We check the $\chi^2$ reference distribution with a parametric bootstrap: we simulate outcomes from the fitted null model, refit both models to each simulated data set, and compare the observed statistic with the 1,000 simulated ones (the Monte Carlo standard error of a bootstrap p-value near 0.01 is about 0.003).
+
+The proposal kept $P_i$ in the model only if its variance inflation with $L_i$ stayed below 5. The generalized VIFs are `r sprintf("%.2f", car::vif(fits$M0)["L", 1])` for $L_i$ and `r sprintf("%.2f", car::vif(fits$M0)["ProductRelated", 1])` for $P_i$ (Table \ref{tab:tabA1} in the Appendix), so $P_i$ stays.
+
+## Functional form and the flexible model
+
+A single slope in $L_i$ is a strong assumption, and the proposal planned to check a quadratic term and a zero-duration indicator. We assessed fit with binned residual plots (Gelman & Hill, 2007): within each visitor type we group sessions into 20 bins by $L_i$, plot the average residual in each bin, and compare it with $\pm 2$ standard errors.
+
+These checks (Section 4.2) showed that the linear form fits new visitors poorly. We therefore fitted a flexible model that replaces $\beta_1 L_i$ with
+$$\alpha\, Z_i + \textstyle\sum_{k=1}^{4} \theta_k B_k(L_i)\,(1 - Z_i),$$
+where $Z_i$ indicates zero recorded time and $B_1, \dots, B_4$ is a natural cubic spline basis in $L_i$ with knots at the quartiles of positive durations (`r paste(round(expm1(quantile(pos, c(.25, .5, .75))) / 60, 1), collapse = ", ")` minutes). Interacting all five terms with $\text{New}_i$ lets each group have its own level at zero and its own curve over positive durations. We test a common curve shape by dropping the four $\text{New}_i \times B_k$ terms (4 degrees of freedom, zero-duration levels still allowed to differ). We also report the joint test that drops all five interaction terms, with a parametric bootstrap for it. **This test was not in our proposal.** We added it because of the diagnostics, so we treat it as a secondary analysis.
+
+To describe the size of the difference, we compute average adjusted purchase probabilities: we set every session to a given visitor type and browsing time, keep its other covariates, average the predicted probabilities, and take the new-minus-returning difference. Intervals come from 1,000 draws of the coefficients from their estimated asymptotic normal distribution (Gelman & Hill, 2007). The proposal planned a bootstrap for these intervals; with 12,245 sessions the normal approximation is accurate and much faster, so we used simulation instead.
+
+## Robustness checks
+
+We repeated both tests (i) with robust (HC0 sandwich) standard errors in a Wald test, in case the binomial variance is misspecified; (ii) after dropping exact duplicate rows; (iii) after dropping sessions over five hours; (iv) after dropping the 12 sessions with no pages or with a purchase but no product pages; (v) after dropping the 20 sessions with the largest Cook's distance; (vi) with traffic source as a random intercept in a mixed-effects logistic regression instead of fixed dummies; (vii) without the page-count control; and (viii) with 1 to 5 interior spline knots instead of 3. Finally, we compared all candidate models by AIC, BIC, and 10-fold cross-validated log loss, to check that any better fit is not just overfitting.
+
+# Results
+
+## Pre-specified test: no difference in the log-linear slope
+
+```{r boot, cache = TRUE, dependson = "models"}
+boot_lrt <- function(m0, m1, B = 1000) {
+  X0 <- model.matrix(fits[[m0]]); X1 <- model.matrix(fits[[m1]]); p0 <- fitted(fits[[m0]])
+  obs <- deviance(fits[[m0]]) - deviance(fits[[m1]])
+  sims <- replicate(B, {
+    ys <- rbinom(length(p0), 1, p0)
+    glm.fit(X0, ys, family = binomial())$deviance - glm.fit(X1, ys, family = binomial())$deviance
+  })
+  (1 + sum(sims >= obs)) / (B + 1)
+}
+boot_p_lin <- boot_lrt("M0", "M1"); boot_p_flex <- boot_lrt("M4", "M5")
+```
+
+```{r tab1}
+show <- c("L", "New", "L:New", "ProductRelated", "WeekendTRUE")
+ci <- exp(cbind(coef(fits$M1), confint.default(fits$M1)))[show, ]
+pv <- summary(fits$M1)$coefficients[show, 4]
+knitr::kable(data.frame(
+  Term = c("log(1 + seconds), returning visitors", "New visitor (at zero seconds)",
+           "New x log(1 + seconds)", "Product pages (per page)", "Weekend"),
+  OR = sprintf("%.3f", ci[, 1]), CI = sprintf("(%.3f, %.3f)", ci[, 2], ci[, 3]),
+  p = fmt_p(pv)), booktabs = TRUE, align = "lrrr", row.names = FALSE,
+  col.names = c("Term", "Odds ratio", "95% CI", "p-value"),
+  caption = "\\label{tab:tab1}Pre-specified model (log-linear duration with interaction). Month and traffic-source effects are in Table \ref{tab:tabA2} in the Appendix.")
+```
+
+Table \ref{tab:tab1} shows the pre-specified model. For returning visitors, each one-unit increase in $\log(1 + \text{seconds})$ (roughly a 2.7-fold increase in browsing time) multiplies the odds of purchase by `r sprintf("%.2f", or_dur)`, holding the number of product pages and the other controls fixed. Because page count is held fixed, this is closer to an effect of time per page than of total browsing. The interaction is essentially zero: the ratio of the two groups' odds ratios is `r sprintf("%.2f", ror[1])` (95% CI `r sprintf("%.2f", ror[2])` to `r sprintf("%.2f", ror[3])`). The likelihood ratio test gives $\chi^2_1 = `r sprintf("%.3f", lrt_lin["LR"])`$, p = `r sprintf("%.2f", lrt_lin["p"])`, and the parametric bootstrap gives p = `r sprintf("%.2f", boot_p_lin)`. We do not reject $H_0$. The interval is narrow, so under this model any difference in slopes is at most about 12% on the odds-ratio scale. At the median positive browsing time, new visitors have `r sprintf("%.1f", or_new_mid)` times the purchase odds of comparable returning visitors.
+
+## Diagnostics: one slope does not fit new visitors
+
+```{r fig2, fig.height = 5.4, fig.cap = "Binned residuals by visitor type, 20 bins of log(1 + seconds) each. Dashed lines are $\\pm 2$ standard errors. Top: the pre-specified log-linear model leaves a wave in new visitors' residuals (the model over-predicts purchase for visits of about 1 to 6 minutes and under-predicts it around 6 to 7 on the log scale). Bottom: the flexible model removes most of it."}
+binres <- function(m, g) {
+  s <- a$New == g; p <- fitted(m)[s]; r <- (a$y - fitted(m))[s]; x <- a$L[s]
+  q <- cut(x, unique(quantile(x, seq(0, 1, length.out = 21))), include.lowest = TRUE)
+  data.frame(x = tapply(x, q, mean), r = tapply(r, q, mean),
+             se = 2 * sqrt(as.numeric(tapply(p * (1 - p), q, mean)) / as.numeric(table(q))))
+}
+par(mfrow = c(2, 2), mar = c(4, 4.2, 2, 1))
+for (nm in c("M1", "M5")) for (g in 0:1) {
+  b <- binres(fits[[nm]], g)
+  plot(b$x, b$r, pch = 16, col = cols[g + 1], ylim = range(c(b$r, b$se, -b$se)),
+       xlab = "log(1 + seconds), bin mean", ylab = "Average residual",
+       main = paste(c("Log-linear model:", "Flexible model:")[(nm == "M5") + 1],
+                    c("returning", "new")[g + 1]), cex.main = 0.95)
+  lines(b$x, b$se, lty = 2); lines(b$x, -b$se, lty = 2); abline(h = 0, col = "grey50")
+}
+par(mfrow = c(1, 1))
+```
+
+The log-linear form is not ideal for either group. For returning visitors, 4 of the 19 bins fall outside their bounds, mostly around $L \approx 6.5$ to 7 (Figure 2, top left). For new visitors the residuals follow a clear wave (top right). The model under-predicts the shortest visits, over-predicts visits of about 1 to 6 minutes ($L \approx 4$ to 6), under-predicts visits of about 8 to 20 minutes, and over-predicts the longest ones. Adding a quadratic term does not help (likelihood ratio p = `r sprintf("%.2f", lrt_quad["p"])`). A zero-duration indicator does improve fit (p = `r sprintf("%.3f", lrt_zero["p"])`), but neither term changes the pre-specified interaction (Table \ref{tab:tabA3} in the Appendix). The flexible model removes the systematic pattern for both groups (Figure 2, bottom).
+
+## Flexible model: the shape of the association differs
+
+```{r tab2}
+cv_fold <- sample(rep(1:10, length.out = nrow(a)))
+cv_ll <- lapply(forms, function(f) {
+  ll <- numeric(nrow(a))
+  for (k in 1:10) {
+    m <- glm(f, binomial, a[cv_fold != k, ])
+    p <- predict(m, a[cv_fold == k, ], type = "response"); y <- a$y[cv_fold == k]
+    ll[cv_fold == k] <- -(y * log(p) + (1 - y) * log(1 - p))
+  }
+  ll
+})
+cv_loss <- sapply(cv_ll, mean)
+mod_tab <- data.frame(
+  Model = c("M0: log-linear, no interaction", "M1: log-linear + interaction (pre-specified)",
+            "M2: M0 + quadratic", "M3: M0 + zero indicator",
+            "M4: zero level + spline, no interaction", "M5: M4 with all terms x New"),
+  k = sapply(fits, function(m) length(coef(m))),
+  Deviance = sapply(fits, deviance), AIC = sapply(fits, AIC), BIC = sapply(fits, BIC),
+  CV = cv_loss)
+cv_pair <- function(m1, m2) { dl <- cv_ll[[m1]] - cv_ll[[m2]]; c(est = mean(dl), se = sd(dl) / sqrt(length(dl))) }
+cv_dif <- cv_pair("M4", "M5"); cv_dif0 <- cv_pair("M0", "M4")
+knitr::kable(mod_tab, booktabs = TRUE, row.names = FALSE, digits = c(0, 0, 1, 1, 1, 4),
+  col.names = c("Model", "Parameters", "Deviance", "AIC", "BIC", "CV log loss"),
+  caption = "\\label{tab:tab2}Model comparison on all 12,245 sessions. All models include page count, month, weekend, and traffic source. CV log loss is the mean out-of-fold negative log-likelihood per session from 10-fold cross-validation (lower is better).")
+```
+
+Table \ref{tab:tab2} compares the candidate models. Replacing the log-linear term with the zero level and spline (M4) lowers AIC by about `r round(AIC(fits$M0) - AIC(fits$M4))` points. Letting the curve shape differ by visitor type lowers the deviance by `r sprintf("%.1f", lrt_shape["LR"])` on 4 degrees of freedom (p = `r sprintf("%.3f", lrt_shape["p"])`). Also letting the zero-duration level differ (M5) gives a joint test with deviance drop `r sprintf("%.1f", lrt_flex["LR"])` on 5 degrees of freedom, p = `r sprintf("%.3f", lrt_flex["p"])` (parametric bootstrap p = `r sprintf("%.3f", boot_p_flex)`). M5 has the lowest AIC. BIC, which charges $\log(12245) \approx 9.4$ per parameter, prefers M4. Cross-validation cannot separate M5 from M4: the difference in log loss is `r sprintf("%.4f", cv_dif["est"])` per session with standard error `r sprintf("%.4f", cv_dif["se"])`. By contrast, the move from M0 to M4 lowers log loss by `r sprintf("%.4f", cv_dif0["est"])` (SE `r sprintf("%.4f", cv_dif0["se"])`). Most of the gain in fit therefore comes from the better duration curve. The evidence that the curve differs between groups rests on the likelihood ratio tests.
+
+```{r tab3}
+qs <- quantile(pos, c(.10, .25, .50, .75, .90))
+b5 <- coef(fits$M5); V5 <- vcov(fits$M5)
+seg <- do.call(rbind, lapply(1:4, function(i) {
+  dB <- basis_at(qs[i + 1]) - basis_at(qs[i])
+  v_ret <- setNames(numeric(length(b5)), names(b5)); v_ret[paste0("S", 1:4)] <- dB
+  v_new <- v_ret; v_new[paste0("New:S", 1:4)] <- dB
+  v_dif <- v_new - v_ret
+  est <- function(v) { e <- sum(v * b5); s <- sqrt(drop(t(v) %*% V5 %*% v))
+    sprintf("%.2f (%.2f, %.2f)", exp(e), exp(e - 1.96 * s), exp(e + 1.96 * s)) }
+  data.frame(Change = sprintf("%.1f to %.1f min", expm1(qs[i]) / 60, expm1(qs[i + 1]) / 60),
+             Ret = est(v_ret), New = est(v_new), Ratio = est(v_dif),
+             p = 2 * pnorm(-abs(sum(v_dif * b5)) / sqrt(drop(t(v_dif) %*% V5 %*% v_dif))))
+}))
+seg_p <- seg$p; seg$p <- NULL
+knitr::kable(seg, booktabs = TRUE, row.names = FALSE, align = "lrrr",
+  col.names = c("Browsing time change", "Returning: OR", "New: OR", "Ratio (new / returning)"),
+  caption = "\\label{tab:tab3}Adjusted odds ratios for purchase when product-page time moves between the 10th, 25th, 50th, 75th, and 90th percentiles of positive durations, from the flexible model M5 (Wald 95\\% intervals).")
+```
+
+Table \ref{tab:tab3} turns the flexible model into odds ratios over ranges of browsing time, holding page count fixed. In three of the four ranges the two groups' odds ratios are similar. Between about 4 and 11 minutes, new visitors' odds rise more steeply (OR `r sub(" .*", "", seg$New[2])` vs `r sub(" .*", "", seg$Ret[2])`). This is the only range whose ratio interval excludes 1 (unadjusted p = `r sprintf("%.3f", seg_p[2])`; `r sprintf("%.2f", min(1, 4 * seg_p[2]))` after a Bonferroni correction for four ranges). Past about 26 minutes the new-visitor estimate is below 1, but it rests on only `r sum(a$New == 1 & a$L > qs[5])` sessions and its interval is wide.
+
+```{r curves, cache = TRUE, dependson = "models"}
+# Average predicted probability (standardized over the sample's controls), with
+# 95% bands from 1,000 draws of the M5 coefficients (asymptotic normal).
+draws <- MASS::mvrnorm(1000, coef(fits$M5), vcov(fits$M5))
+grid <- seq(quantile(pos, .10), quantile(pos, .98), length.out = 40)
+avg_prob <- function(l, g) {
+  nd <- a; nd$New <- g; nd$Z <- as.integer(l == 0)
+  bl <- if (l == 0) rep(0, 4) else basis_at(l)
+  for (k in 1:4) nd[[paste0("S", k)]] <- bl[k]
+  X <- model.matrix(delete.response(terms(fits$M5)), nd)
+  colMeans(plogis(X %*% t(draws)))
+}
+curve_sims <- lapply(0:1, function(g) sapply(c(0, grid), avg_prob, g = g))
+```
+
+```{r fig3, fig.height = 3.4, fig.cap = "Average adjusted purchase probability from the flexible model, setting every session to each visitor type and browsing time while keeping its other covariates (left), and the new-minus-returning difference (right). Points labeled 0 are sessions with zero recorded time. The curves start at the 10th percentile of positive time. Bands are pointwise 95\\% simulation intervals. Page counts are held at their observed values, so the longest durations are an extrapolation for sessions with few pages."}
+band <- function(m) apply(m, 2, quantile, c(.5, .025, .975))
+xs <- expm1(grid) / 60; x0 <- min(xs) * 0.4
+zero_axis <- function() { axis(1, at = c(x0, 2, 10, 50), labels = c("0", "2", "10", "50")); abline(v = sqrt(x0 * min(xs)), col = "grey70", lty = 3) }
+par(mfrow = c(1, 2), mar = c(4.2, 4.2, 1, 1))
+plot(NA, xlim = c(x0, max(xs)), ylim = c(0, 0.5), log = "x", xaxt = "n", yaxt = "n",
+     xlab = "Product-page time (minutes, log scale)", ylab = "Purchase probability")
+axis(2, at = seq(0, 0.5, 0.1), labels = paste0(seq(0, 50, 10), "%"), las = 1); zero_axis()
+for (g in 1:2) {
+  bd <- band(curve_sims[[g]])
+  polygon(c(xs, rev(xs)), c(bd[2, -1], rev(bd[3, -1])), col = adjustcolor(cols[g], 0.25), border = NA)
+  lines(xs, bd[1, -1], col = cols[g], lwd = 2)
+  points(x0, bd[1, 1], pch = c(16, 17)[g], col = cols[g])
+  arrows(x0, bd[2, 1], x0, bd[3, 1], angle = 90, code = 3, length = 0.03, col = cols[g])
+}
+legend("topleft", c("Returning", "New"), col = cols, lwd = 2, bty = "n")
+dif <- band(curve_sims[[2]] - curve_sims[[1]])
+plot(NA, xlim = c(x0, max(xs)), ylim = range(dif), log = "x", xaxt = "n", yaxt = "n",
+     xlab = "Product-page time (minutes, log scale)", ylab = "New minus returning")
+axis(2, at = pretty(dif), labels = paste0(100 * pretty(dif), " pp"), las = 1); zero_axis()
+polygon(c(xs, rev(xs)), c(dif[2, -1], rev(dif[3, -1])), col = "grey85", border = NA)
+lines(xs, dif[1, -1], lwd = 2); abline(h = 0, lty = 2)
+points(x0, dif[1, 1], pch = 15)
+arrows(x0, dif[2, 1], x0, dif[3, 1], angle = 90, code = 3, length = 0.03)
+par(mfrow = c(1, 1))
+gap_at <- function(min) { j <- which.min(abs(xs - min)); dif[, j + 1] }
+gap_peak <- max(dif[1, -1]); gap_peak_min <- xs[which.max(dif[1, -1])]
+gap_q <- sapply(quantile(pos, c(.25, .5, .75)), function(l) quantile(avg_prob(l, 1) - avg_prob(l, 0), c(.5, .025, .975)))
+gap_txt <- paste(sprintf("%.0f (%.0f to %.0f)", 100 * gap_q[1, ], 100 * gap_q[2, ], 100 * gap_q[3, ]), collapse = ", ")
+gap_txt <- paste(gap_txt, "percentage points")
+```
+
+Figure 3 shows the same result on the probability scale. New visitors have a higher adjusted purchase probability over almost the whole range. The gap is smallest for visits of about 1 to 4 minutes, peaks at about `r sprintf("%.0f", 100 * gap_peak)` percentage points near `r round(gap_peak_min)` minutes, and then shrinks. For the longest visits returning visitors catch up, and the interval for the gap includes zero. At the 25th, 50th, and 75th percentiles of positive time, the gap is `r gap_txt`. At zero recorded time the gap is about `r sprintf("%.0f", 100 * dif[1, 1])` points, but this estimate is based on only `r sum(a$New == 1 & a$Z == 1)` new-visitor sessions.
+
+## Robustness
+
+```{r tab4}
+refit_tests <- function(dd) {
+  f <- lapply(forms[c("M0", "M1", "M4", "M5")], glm, family = binomial, data = dd)
+  c(b4 = unname(coef(f$M1)["L:New"]),
+    p_lin = anova(f$M0, f$M1, test = "LRT")$`Pr(>Chi)`[2],
+    p_flex = anova(f$M4, f$M5, test = "LRT")$`Pr(>Chi)`[2])
+}
+drop_forms <- function(fs) lapply(fs, function(f) update(f, . ~ . - ProductRelated))
+cd5 <- cooks.distance(fits$M5)
+odd <- with(a, Administrative + Informational + ProductRelated == 0 | (y == 1 & ProductRelated == 0))
+rows <- list(
+  "Main analysis" = refit_tests(a),
+  "Drop exact duplicate rows" = refit_tests(a[!duplicated(a[, 1:18]), ]),
+  "Drop sessions over 5 hours" = refit_tests(a[a$ProductRelated_Duration <= 5 * 3600, ]),
+  "Drop no-page / no-product-page purchases" = refit_tests(a[!odd, ]),
+  "Drop 20 largest Cook's distances (M5)" = refit_tests(a[-order(-cd5)[1:20], ]))
+rob <- do.call(rbind, rows)
+# Robust (sandwich) Wald tests on the full sample.
+rob <- rbind(rob, "Robust (HC0) Wald tests" = c(b4, wald_p(fits$M1, robust_vcov(fits$M1), "L:New"),
+                                                wald_p(fits$M5, robust_vcov(fits$M5), flex_terms)))
+# Traffic source as a random intercept.
+g_forms <- lapply(forms[c("M0", "M1", "M4", "M5")], function(f)
+  update(f, . ~ . - Traffic + (1 | TrafficType)))
+gf <- lapply(g_forms, lme4::glmer, family = binomial, data = a)
+rob <- rbind(rob, "Traffic source as random intercept" =
+  c(unname(lme4::fixef(gf$M1)["L:New"]), anova(gf$M0, gf$M1)$`Pr(>Chisq)`[2],
+    anova(gf$M4, gf$M5)$`Pr(>Chisq)`[2]))
+nf <- lapply(drop_forms(forms[c("M0", "M1", "M4", "M5")]), glm, family = binomial, data = a)
+rob <- rbind(rob, "Without page-count control" =
+  c(unname(coef(nf$M1)["L:New"]), anova(nf$M0, nf$M1, test = "LRT")$`Pr(>Chi)`[2],
+    anova(nf$M4, nf$M5, test = "LRT")$`Pr(>Chi)`[2]))
+tau <- sqrt(unlist(lme4::VarCorr(gf$M5)))
+knot_p <- sapply(1:5, function(nk) {
+  kn <- quantile(pos, seq(0, 1, length.out = nk + 2)[-c(1, nk + 2)])
+  Bk <- ns(pos, knots = kn, Boundary.knots = range(pos))
+  Tm <- matrix(0, nrow(a), ncol(Bk), dimnames = list(NULL, paste0("T", 1:ncol(Bk))))
+  Tm[a$Z == 0, ] <- Bk; dk <- cbind(a, Tm); tt <- paste(colnames(Tm), collapse = " + ")
+  k0 <- glm(as.formula(paste("y ~ New + Z +", tt, ctrl)), family = binomial, data = dk)
+  k1 <- glm(as.formula(paste("y ~ New * (Z +", tt, ")", ctrl)), family = binomial, data = dk)
+  anova(k0, k1, test = "LRT")$`Pr(>Chi)`[2]
+})
+knitr::kable(data.frame(Check = rownames(rob), b4 = sprintf("%.3f", rob[, 1]),
+  p_lin = fmt_p(rob[, 2]), p_flex = fmt_p(rob[, 3])), booktabs = TRUE, row.names = FALSE,
+  align = "lrrr", col.names = c("Check", "Linear interaction estimate",
+                                "p: common slope (1 df)", "p: common curve (5 df)"),
+  caption = "\\label{tab:tab4}Robustness of both tests. The linear interaction estimate is on the log-odds scale.")
+```
+
+Table \ref{tab:tab4} shows that both conclusions hold across every check. The linear interaction stays near zero, with p-values above 0.5. The test of a common curve stays below 0.02 in every row. The robust standard errors are close to the model-based ones, and the random-intercept model (traffic-source standard deviation `r sprintf("%.2f", tau)` on the log-odds scale) gives the same tests as the fixed-effect version. Changing the number of interior knots from 1 to 5 gives p-values for the common-curve test between `r fmt_p(min(knot_p))` and `r fmt_p(max(knot_p))`, so the result does not depend on our choice of knots. The largest Cook's distance in M5 is `r sprintf("%.3f", max(cd5))`, far below the usual concern level, so no single session drives the result. The one high-leverage session in Figure 4 (leverage `r sprintf("%.2f", max(hatvalues(fits$M5)))`) is a new-visitor session with `r a$ProductRelated[which.max(hatvalues(fits$M5))]` product pages and no purchase, and its Cook's distance is only `r sprintf("%.3f", cd5[which.max(hatvalues(fits$M5))])`.
+
+# Conclusion and Discussion
+
+## Summary
+
+Browsing time is strongly associated with purchase for both new and returning visitors, holding page count fixed. Our pre-specified test found no difference in a common log-linear slope, and its confidence interval rules out more than a modest difference. That model, however, fits new visitors poorly. Once the curve is allowed to bend and zero-duration sessions get their own level, the shapes differ between groups. Over most of the range the two groups' odds ratios are similar, but new visitors' odds rise more steeply between about 4 and 11 minutes, and their curve is imprecise beyond about 26 minutes. A likely reason the pre-specified test found nothing is that a single slope averages over these local differences. In the raw rates (Figure 1), new visitors' purchase rate is flat for short visits; after adjusting for page count and the other controls, this flat stretch is not visible in Table \ref{tab:tab3}.
+
+One reading, consistent with the literature on learning across visits (Johnson et al., 2003; Bucklin & Sismeiro, 2003), is that a returning visitor already knows the site, while a first-time visitor may spend the first few minutes getting oriented. For new visitors, moving from a short visit to a moderate one (about 4 to 11 minutes) may then separate buyers from non-buyers more sharply. Our data cannot test this mechanism.
+
+## Limitations
+
+The analysis is associational. Browsing time may reflect purchase intent that already existed, so we do not claim that more browsing causes purchase. The data come from one retailer over one year, the visitor-type flag is all we know about history (there are no earlier visits or user IDs), and we cannot check whether some users appear in several sessions. The flexible test was chosen after looking at diagnostics, so its p-value is optimistic. The bootstrap and robust standard errors check its reference distribution, and the knot checks show it does not hinge on one spline choice, but none of these corrects for choosing the model after seeing the data. Cross-validation does not clearly favor it. It should be confirmed on other data. Because page count is held fixed, the duration effect is closer to time per page, and the probability curves at long durations extrapolate for sessions with few pages. The new-visitor group is small at both ends of the duration range (`r sum(a$New == 1 & a$Z == 1)` zero-duration sessions, `r sum(a$New == 1 & a$L > qs[5])` above the 90th percentile), so the shape there is imprecise. Finally, product-page time is measured coarsely: the last page of each session is probably not timed.
+
+## Challenges
+
+The main challenge was the duration variable. Its many zeros looked like missing browsing until we read in the UCI documentation that times are updated only when the user acts, which implies the last page is not timed and changed how we model them. A second was reconciling a clear pattern in the raw rates (Figure 1) with a pre-specified test that found nothing. Reporting both and explaining why they disagree seemed more honest than replacing the planned test. We also had to decide which predictors to leave out. `PageValues`, bounce rate, and exit rate predict purchase well, but they partly record the outcome, so we excluded them even though this lowers predictive accuracy.
+
+# References {-}
+
+Ai, C., & Norton, E. C. (2003). Interaction terms in logit and probit models. *Economics Letters, 80*(1), 123--129. https://doi.org/10.1016/S0165-1765(03)00032-6
+
+Bucklin, R. E., & Sismeiro, C. (2003). A model of web site browsing behavior estimated on clickstream data. *Journal of Marketing Research, 40*(3), 249--267. https://doi.org/10.1509/jmkr.40.3.249.19241
+
+Gelman, A., & Hill, J. (2007). *Data analysis using regression and multilevel/hierarchical models*. Cambridge University Press. https://doi.org/10.1017/CBO9780511790942
+
+Johnson, E. J., Bellman, S., & Lohse, G. L. (2003). Cognitive lock-in and the power law of practice. *Journal of Marketing, 67*(2), 62--75. https://doi.org/10.1509/jmkg.67.2.62.18615
+
+Mize, T. D. (2019). Best practices for estimating, interpreting, and presenting nonlinear interaction effects. *Sociological Science, 6*, 81--117. https://doi.org/10.15195/v6.a4
+
+Moe, W. W. (2003). Buying, searching, or browsing: Differentiating between online shoppers using in-store navigational clickstream. *Journal of Consumer Psychology, 13*(1--2), 29--39. https://doi.org/10.1207/S15327663JCP13-1%262_03
+
+Moe, W. W., & Fader, P. S. (2004a). Dynamic conversion behavior at e-commerce sites. *Management Science, 50*(3), 326--335. https://doi.org/10.1287/mnsc.1040.0153
+
+Moe, W. W., & Fader, P. S. (2004b). Capturing evolving visit behavior in clickstream data. *Journal of Interactive Marketing, 18*(1), 5--19. https://doi.org/10.1002/dir.10074
+
+Montgomery, A. L., Li, S., Srinivasan, K., & Liechty, J. C. (2004). Modeling online browsing and path analysis using clickstream data. *Marketing Science, 23*(4), 579--595. https://doi.org/10.1287/mksc.1040.0073
+
+Sakar, C. O., Polat, S. O., Katircioglu, M., & Kastro, Y. (2019). Real-time prediction of online shoppers' purchasing intention using multilayer perceptron and LSTM recurrent neural networks. *Neural Computing and Applications, 31*(10), 6893--6908. https://doi.org/10.1007/s00521-018-3523-0
+
+Sakar, C., & Kastro, Y. (2018). *Online shoppers purchasing intention dataset* [Data set]. UCI Machine Learning Repository. https://doi.org/10.24432/C5F88Q
+
+\newpage
+
+# Appendix {-}
+
+```{r tabA1}
+v <- car::vif(fits$M0)
+knitr::kable(data.frame(Term = rownames(v), GVIF = v[, 1], df = v[, 2], adj = v[, 3]),
+  booktabs = TRUE, row.names = FALSE, digits = 2,
+  col.names = c("Term", "GVIF", "df", "GVIF^(1/(2 df))"),
+  caption = "\\label{tab:tabA1}Generalized variance inflation factors for the baseline model M0.")
+```
+
+```{r tabA2}
+co <- summary(fits$M1)$coefficients
+knitr::kable(data.frame(Term = rownames(co), Estimate = co[, 1], SE = co[, 2],
+                        OR = exp(co[, 1]), p = fmt_p(co[, 4])),
+  booktabs = TRUE, row.names = FALSE, digits = 3,
+  col.names = c("Term", "Estimate (log-odds)", "SE", "Odds ratio", "p-value"),
+  caption = "\\label{tab:tabA2}All coefficients of the pre-specified model M1. Reference levels: returning visitor, February, weekday, traffic source 1.")
+```
+
+```{r tabA3}
+alt <- list(M1 = fits$M1,
+            quad = glm(update(forms$M2, . ~ . + L:New), family = binomial, data = a),
+            zero = glm(update(forms$M3, . ~ . + L:New), family = binomial, data = a),
+            both = glm(update(forms$M0, . ~ . + I(L^2) + Z + L:New), family = binomial, data = a))
+knitr::kable(data.frame(
+  Model = c("Pre-specified (M1)", "+ quadratic in L", "+ zero-duration indicator", "+ both"),
+  b4 = sapply(alt, function(m) coef(m)["L:New"]),
+  se = sapply(alt, function(m) sqrt(vcov(m)["L:New", "L:New"])),
+  p = sapply(alt, function(m) fmt_p(summary(m)$coefficients["L:New", 4]))),
+  booktabs = TRUE, row.names = FALSE, digits = 3,
+  col.names = c("Model", "Interaction estimate", "SE", "p-value"),
+  caption = "\\label{tab:tabA3}The linear interaction under the model-building steps planned in the proposal.")
+```
+
+```{r tabA4}
+co5 <- summary(fits$M5)$coefficients
+keep <- c("New", "Z", paste0("S", 1:4), flex_terms)
+knitr::kable(data.frame(Term = keep, Estimate = co5[keep, 1], SE = co5[keep, 2], p = fmt_p(co5[keep, 4])),
+  booktabs = TRUE, row.names = FALSE, digits = 3,
+  col.names = c("Term", "Estimate (log-odds)", "SE", "p-value"),
+  caption = "\\label{tab:tabA4}Duration and visitor-type coefficients of the flexible model M5 (controls omitted). S1 to S4 are the natural spline basis; individual spline coefficients are not directly interpretable, see Table \\ref{tab:tab3} and Figure 3.")
+```
+
+```{r figA1, fig.height = 3.2, fig.cap = "Cook's distance and leverage for the flexible model M5. No session has a Cook's distance near 0.5."}
+par(mfrow = c(1, 2), mar = c(4.2, 4.2, 1, 1))
+plot(cd5, pch = 16, cex = 0.4, col = cols[a$New + 1], xlab = "Session index", ylab = "Cook's distance")
+plot(hatvalues(fits$M5), cd5, pch = 16, cex = 0.4, col = cols[a$New + 1],
+     xlab = "Leverage", ylab = "Cook's distance")
+legend("topleft", c("Returning", "New"), col = cols, pch = 16, bty = "n")
+par(mfrow = c(1, 1))
+```
+
+```{r figA0, fig.height = 3, fig.cap = "Left: log product-page time by visitor type (zero-duration sessions at 0). Middle and right: bounce and exit rates by purchase outcome; both pile up at the cap of 0.2. These two rates are not used in the models."}
+par(mfrow = c(1, 3), mar = c(4.2, 4.2, 1, 1))
+hist(a$L[a$New == 0], breaks = 40, freq = FALSE, col = adjustcolor(cols[1], 0.5), border = NA,
+     main = "", xlab = "log(1 + seconds)", ylim = c(0, 0.5))
+hist(a$L[a$New == 1], breaks = 40, freq = FALSE, col = adjustcolor(cols[2], 0.5), border = NA, add = TRUE)
+legend("topleft", c("Returning", "New"), fill = adjustcolor(cols, 0.5), border = NA, bty = "n")
+boxplot(BounceRates ~ Revenue, data = a, names = c("No purchase", "Purchase"), xlab = "", ylab = "Bounce rate", pch = 16, cex = 0.3)
+boxplot(ExitRates ~ Revenue, data = a, names = c("No purchase", "Purchase"), xlab = "", ylab = "Exit rate", pch = 16, cex = 0.3)
+par(mfrow = c(1, 1))
+```
