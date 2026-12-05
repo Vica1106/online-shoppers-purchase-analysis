@@ -218,7 +218,7 @@ To describe the size of the difference, we compute average adjusted purchase pro
 
 ## Robustness checks
 
-We repeated both tests (i) with robust (HC0 sandwich) standard errors in a Wald test, in case the binomial variance is misspecified; (ii) after dropping exact duplicate rows; (iii) after dropping sessions over five hours; (iv) after dropping the 12 sessions with no pages or with a purchase but no product pages; (v) after dropping the 20 sessions with the largest Cook's distance; (vi) with traffic source as a random intercept in a mixed-effects logistic regression instead of fixed dummies; (vii) without the page-count control; and (viii) with 1 to 5 interior spline knots instead of 3. Finally, we compared all candidate models by AIC, BIC, and 10-fold cross-validated log loss, to check that any better fit is not just overfitting.
+We repeated both tests (i) with robust (HC0 sandwich) standard errors in a Wald test, in case the binomial variance is misspecified; (ii) after dropping exact duplicate rows; (iii) after dropping sessions over five hours; (iv) after dropping the 12 sessions with no pages or with a purchase but no product pages; (v) after dropping the 20 sessions with the largest Cook's distance; (vi) with traffic source as a random intercept in a mixed-effects logistic regression instead of fixed dummies; (vii) without the page-count control; and (viii) with 1 to 5 interior spline knots instead of 3. Because the flexible model was chosen after seeing the full data, we also ran a split-sample check: we split the sessions into random halves (stratified by visitor type and purchase) and repeated both tests on one half only, over 200 random splits. To judge how informative this is, we also estimated the power of the half-sample shape test by simulating outcomes from the full-data flexible model. Finally, we compared all candidate models by AIC, BIC, and 10-fold cross-validated log loss, to check that any better fit is not just overfitting.
 
 # Results
 
@@ -426,7 +426,28 @@ knitr::kable(data.frame(Check = rownames(rob), b4 = sprintf("%.3f", rob[, 1]),
   caption = "\\label{tab:tab4}Robustness of both tests. The linear interaction estimate is on the log-odds scale.")
 ```
 
-Table \ref{tab:tab4} shows that both conclusions hold across every check. The linear interaction stays near zero, with p-values above 0.5. The test of a common curve stays below 0.02 in every row. The robust standard errors are close to the model-based ones, and the random-intercept model (traffic-source standard deviation `r sprintf("%.2f", tau)` on the log-odds scale) gives the same tests as the fixed-effect version. Changing the number of interior knots from 1 to 5 gives p-values for the common-curve test between `r fmt_p(min(knot_p))` and `r fmt_p(max(knot_p))`, so the result does not depend on our choice of knots. The largest Cook's distance in M5 is `r sprintf("%.3f", max(cd5))`, far below the usual concern level, so no single session drives the result. The one high-leverage session in Figure 4 (leverage `r sprintf("%.2f", max(hatvalues(fits$M5)))`) is a new-visitor session with `r a$ProductRelated[which.max(hatvalues(fits$M5))]` product pages and no purchase, and its Cook's distance is only `r sprintf("%.3f", cd5[which.max(hatvalues(fits$M5))])`.
+```{r split, cache = TRUE, dependson = "models"}
+f_shape0 <- update(forms$M4, . ~ . + New:Z)
+lrt_p <- function(dd, fa, fb) {
+  dd$Traffic <- droplevels(dd$Traffic)
+  anova(glm(fa, family = binomial, data = dd), glm(fb, family = binomial, data = dd),
+        test = "LRT")$`Pr(>Chi)`[2]
+}
+strata <- interaction(a$New, a$y)
+split_p <- t(replicate(200, {
+  half <- ave(seq_len(nrow(a)), strata, FUN = function(i) sample(rep(1:2, length.out = length(i))))
+  hb <- a[half == 2, ]
+  c(shape = lrt_p(hb, f_shape0, forms$M5), lin = lrt_p(hb, forms$M0, forms$M1))
+}))
+p_m5 <- fitted(fits$M5)
+half_power <- mean(replicate(200, {
+  idx <- sample(nrow(a), floor(nrow(a) / 2)); hb <- a[idx, ]
+  hb$y <- rbinom(nrow(hb), 1, p_m5[idx])
+  lrt_p(hb, f_shape0, forms$M5)
+}) < 0.05)
+```
+
+Table \ref{tab:tab4} shows that both conclusions hold across every check. The linear interaction stays near zero, with p-values above 0.5. The test of a common curve stays below 0.02 in every row. The robust standard errors are close to the model-based ones, and the random-intercept model (traffic-source standard deviation `r sprintf("%.2f", tau)` on the log-odds scale) gives the same tests as the fixed-effect version. Changing the number of interior knots from 1 to 5 gives p-values for the common-curve test between `r fmt_p(min(knot_p))` and `r fmt_p(max(knot_p))`, so the result does not depend on our choice of knots. The largest Cook's distance in M5 is `r sprintf("%.3f", max(cd5))`, far below the usual concern level, so no single session drives the result. The one high-leverage session in Figure 4 (leverage `r sprintf("%.2f", max(hatvalues(fits$M5)))`) is a new-visitor session with `r a$ProductRelated[which.max(hatvalues(fits$M5))]` product pages and no purchase, and its Cook's distance is only `r sprintf("%.3f", cd5[which.max(hatvalues(fits$M5))])`. The split-sample check is weaker. On a random half of the data, the shape test has a median p-value of `r sprintf("%.2f", median(split_p[, "shape"]))` and falls below 0.05 in `r round(100 * mean(split_p[, "shape"] < 0.05))`% of the 200 splits, compared with `r round(100 * mean(split_p[, "lin"] < 0.05))`% for the linear interaction test. Even if the full-data flexible model were exactly right, a half-sample test would reach p < 0.05 only about `r round(100 * half_power)`% of the time, because each half has only about `r format(round(n_new / 2), big.mark = ",")` new visitors. The split therefore points the same way but cannot confirm the shape difference on its own.
 
 # Conclusion and Discussion
 
@@ -438,7 +459,7 @@ One reading, consistent with the literature on learning across visits (Johnson e
 
 ## Limitations
 
-The analysis is associational. Browsing time may reflect purchase intent that already existed, so we do not claim that more browsing causes purchase. The data come from one retailer over one year, the visitor-type flag is all we know about history (there are no earlier visits or user IDs), and we cannot check whether some users appear in several sessions. The flexible test was chosen after looking at diagnostics, so its p-value is optimistic. The bootstrap and robust standard errors check its reference distribution, and the knot checks show it does not hinge on one spline choice, but none of these corrects for choosing the model after seeing the data. Cross-validation does not clearly favor it. It should be confirmed on other data. Because page count is held fixed, the duration effect is closer to time per page, and the probability curves at long durations extrapolate for sessions with few pages. The new-visitor group is small at both ends of the duration range (`r sum(a$New == 1 & a$Z == 1)` zero-duration sessions, `r sum(a$New == 1 & a$L > qs[5])` above the 90th percentile), so the shape there is imprecise. Finally, product-page time is measured coarsely: the last page of each session is probably not timed.
+The analysis is associational. Browsing time may reflect purchase intent that already existed, so we do not claim that more browsing causes purchase. The data come from one retailer over one year, the visitor-type flag is all we know about history (there are no earlier visits or user IDs), and we cannot check whether some users appear in several sessions. The flexible test was chosen after looking at diagnostics, so its p-value is optimistic. The bootstrap and robust standard errors check its reference distribution, and the knot checks show it does not hinge on one spline choice, but none of these corrects for choosing the model after seeing the data. Cross-validation does not clearly favor it, and the split-sample check finds the same direction but only weak evidence in each half. We read the shape difference as moderate and suggestive rather than established. It should be confirmed on other data. Because page count is held fixed, the duration effect is closer to time per page, and the probability curves at long durations extrapolate for sessions with few pages. The new-visitor group is small at both ends of the duration range (`r sum(a$New == 1 & a$Z == 1)` zero-duration sessions, `r sum(a$New == 1 & a$L > qs[5])` above the 90th percentile), so the shape there is imprecise. Finally, product-page time is measured coarsely: the last page of each session is probably not timed.
 
 ## Challenges
 
