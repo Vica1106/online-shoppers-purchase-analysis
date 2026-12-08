@@ -1,6 +1,6 @@
 # Online shoppers: browsing and purchase conversion
 
-Group project exploring whether the association between product-page browsing time and purchase differs for new and returning visitors. This is an initial descriptive EDA; the planned logistic regression is a later step.
+Group project asking whether the association between product-page browsing time and purchase differs for new and returning visitors. `eda.Rmd` is the exploratory analysis and baseline model; `paper.Rmd` is the final paper.
 
 ## Run the EDA
 
@@ -21,4 +21,11 @@ The [group proposal](https://docs.google.com/document/d/1fuHlRmEPYQq1Zvb7D94DZxC
 
 ## Final paper
 
-`paper.Rmd` knits to `paper.pdf` with the Springer Nature `sn-jnl` class (`sn-jnl.cls` and `springer/template.tex`, taken from the rticles package). Render with `rmarkdown::render("paper.Rmd")` from the repository root. The LaTeX packages `setspace`, `sttools`, `threeparttable`, `appendix`, and `wrapfig` must be installed. The first render takes about 10 minutes because of the parametric bootstrap; later renders reuse the knitr cache.
+`paper.Rmd` knits to `paper.pdf` with the Springer Nature `sn-jnl` class (`sn-jnl.cls` and `springer/template.tex`, taken from the rticles package). Render it from the repository root. It needs the R packages `rmarkdown`, `knitr`, `car`, `lme4`, and `MASS`:
+
+```r
+install.packages(c("rmarkdown", "knitr", "car", "lme4", "MASS")) # only if needed
+rmarkdown::render("paper.Rmd")
+```
+
+The LaTeX packages `setspace`, `sttools`, `threeparttable`, `appendix`, and `wrapfig` must also be installed. The first render takes about 10 minutes because of the parametric bootstrap; later renders reuse the knitr cache.
