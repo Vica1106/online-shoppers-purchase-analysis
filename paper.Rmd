@@ -126,7 +126,7 @@ Online retailers record what visitors do during a session, and these clickstream
 
 Visitors also differ in experience with the site. Repeat visitors learn: their visits get faster with practice, and sites where this learning is fastest convert best (Johnson, Bellman, & Lohse, 2003). Repeat visits change how many pages people view, but not how long they spend on each page (Bucklin & Sismeiro, 2003), and the threshold for buying can shift as a customer gains experience (Moe & Fader, 2004a). People who visit more often are also more likely to buy (Moe & Fader, 2004b). These findings suggest that the same amount of browsing could mean different things for a first-time visitor, who may still be learning the site, and a returning visitor, who may already know what they want.
 
-Our dataset has been studied mainly as a prediction problem. Its original authors combined session features in neural-network classifiers to predict purchase intention in real time (Sakar et al., 2019). Later work on the same data compared logistic regression, decision trees, random forests, and support vector machines, with visitor type and the page durations among the predictors (Necula, 2023). On Google Analytics data from another site, explainable machine-learning methods also rank activity and time-on-page measures among the strongest predictors of conversion (Bastos & Bernardes, 2024). These studies ask how well purchase can be predicted, and they enter visitor type and browsing time as separate predictors. To our knowledge, none asks whether the association between browsing time and purchase differs by visitor type. If it does, a single rule that reads long browsing as purchase intent would work less well for one group than the other.
+Our dataset has been studied mainly as a prediction problem. Its original authors combined session features in neural-network classifiers to predict purchase intention in real time (Sakar et al., 2019). Later work on the same data compared logistic regression, decision trees, random forests, and support vector machines, with visitor type and the page durations among the predictors (Necula, 2023). On Google Analytics data from another site, explainable machine-learning methods also find that measures of customer activity on the site are the most reliable predictors of conversion (Bastos & Bernardes, 2024). These studies ask how well purchase can be predicted, and they enter visitor type and browsing time as separate predictors. To our knowledge, none asks whether the association between browsing time and purchase differs by visitor type. If it does, a single rule that reads long browsing as purchase intent would work less well for one group than the other.
 
 We therefore ask: **is product-page browsing time associated with purchase differently for new and returning visitors?** Unlike the earlier work, our goal is inference about one relationship, not prediction. Because the two groups have very different baseline purchase rates, gaps on the probability scale can differ across durations even when the log-odds slopes are equal (Ai & Norton, 2003; Mize, 2019). We therefore state the hypothesis on the log-odds scale and use the probability scale only to describe the size of the differences.
 
@@ -230,6 +230,7 @@ We repeated both tests (i) with robust (HC0 sandwich) standard errors in a Wald 
 ## Pre-specified test: no difference in the log-linear slope
 
 ```{r boot, cache = TRUE, dependson = "models"}
+set.seed(1391)
 boot_lrt <- function(m0, m1, B = 1000) {
   X0 <- model.matrix(fits[[m0]]); X1 <- model.matrix(fits[[m1]]); p0 <- fitted(fits[[m0]])
   obs <- deviance(fits[[m0]]) - deviance(fits[[m1]])
@@ -283,6 +284,7 @@ The log-linear form is not ideal for either group. For returning visitors, 4 of 
 ## Flexible model: the shape of the association differs
 
 ```{r tab2}
+set.seed(1392)
 cv_fold <- sample(rep(1:10, length.out = nrow(a)))
 cv_ll <- lapply(forms, function(f) {
   ll <- numeric(nrow(a))
@@ -335,6 +337,7 @@ Table \ref{tab:tab3} turns the flexible model into odds ratios over ranges of br
 ```{r curves, cache = TRUE, dependson = "models"}
 # Average predicted probability (standardized over the sample's controls), with
 # 95% bands from 1,000 draws of the M5 coefficients (asymptotic normal).
+set.seed(1393)
 draws <- MASS::mvrnorm(1000, coef(fits$M5), vcov(fits$M5))
 grid <- seq(quantile(pos, .10), quantile(pos, .98), length.out = 40)
 avg_prob <- function(l, g) {
@@ -451,6 +454,7 @@ knitr::kable(data.frame(Check = rownames(rob), b4 = sprintf("%.3f", rob[, 1]),
 ```
 
 ```{r split, cache = TRUE, dependson = "models"}
+set.seed(1394)
 f_shape0 <- update(forms$M4, . ~ . + New:Z)
 lrt_p <- function(dd, fa, fb) {
   dd$Traffic <- droplevels(dd$Traffic)
