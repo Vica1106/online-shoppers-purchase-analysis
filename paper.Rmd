@@ -327,7 +327,7 @@ cv_loss <- sapply(cv_ll, mean)
 mod_tab <- data.frame(
   Model = c("M0: log-linear, no interaction", "M1: log-linear + interaction (pre-specified)",
             "M2: M0 + quadratic", "M3: M0 + zero indicator",
-            "M4: zero level + spline, no interaction", "M5: M4 with all terms x New"),
+            "M4: zero level + spline, no interaction", "M5: M4 with all terms × New"),
   k = sapply(fits, function(m) length(coef(m))),
   Deviance = sapply(fits, deviance), AIC = sapply(fits, AIC), BIC = sapply(fits, BIC),
   CV = cv_loss)
