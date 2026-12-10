@@ -9,7 +9,7 @@ output:
     keep_tex: false
 classoptions:
   - pdflatex
-  - sn-basic
+  - sn-apa
 titlerunning: "Browsing Time and Purchase Conversion by Visitor Type"
 authors:
   - firstname: Yichao
@@ -43,6 +43,8 @@ keywords:
 pandoc321: true
 header-includes:
   - \usepackage{float}
+  - \usepackage{lmodern}
+  - \usepackage[T1]{fontenc}
 ---
 
 ```{r setup, include=FALSE}
@@ -80,6 +82,23 @@ a <- cbind(a, S)
 basis_at <- function(l) as.numeric(predict(spline_basis, l))
 
 n_new <- sum(a$New); n_ret <- sum(1 - a$New)
+
+# Readable labels for R coefficient names in tables.
+term_label <- function(x) sapply(strsplit(x, ":", fixed = TRUE), function(parts) {
+  lab <- c("(Intercept)" = "Intercept", L = "log(1 + seconds)", New = "New visitor",
+           ProductRelated = "Product pages", WeekendTRUE = "Weekend", Weekend = "Weekend",
+           Month = "Month", Traffic = "Traffic source", Z = "Zero recorded time",
+           TrafficPooled = "Traffic source: pooled")
+  one <- function(t) {
+    if (t %in% names(lab)) return(unname(lab[t]))
+    t <- sub("^Month(.+)$", "Month: \\1", t)
+    t <- sub("^Traffic(\\d+)$", "Traffic source \\1", t)
+    sub("^S(\\d)$", "Spline basis \\1", t)
+  }
+  if (length(parts) == 1) return(one(parts))
+  parts <- c(intersect(parts, "New"), setdiff(parts, "New"))  # "New x ..." first
+  paste(c("New", tolower(sapply(parts[-1], one))), collapse = " × ")
+})
 ```
 
 ```{r models, include=FALSE}
@@ -216,7 +235,7 @@ These checks (Section \ref{sec:diag}) showed that the linear form fits new visit
 $$\alpha\, Z_i + \textstyle\sum_{k=1}^{4} \theta_k B_k(L_i)\,(1 - Z_i),$$
 where $Z_i$ indicates zero recorded time and $B_1, \dots, B_4$ is a natural cubic spline basis in $L_i$ with knots at the quartiles of positive durations (`r paste(round(expm1(quantile(pos, c(.25, .5, .75))) / 60, 1), collapse = ", ")` minutes). Interacting all five terms with $\text{New}_i$ lets each group have its own level at zero and its own curve over positive durations. We test a common curve shape by dropping the four $\text{New}_i \times B_k$ terms (4 degrees of freedom, zero-duration levels still allowed to differ). We also report the joint test that drops all five interaction terms, and we check both tests with a parametric bootstrap. **This test was not in our analysis plan.** We added it because of the diagnostics, so we treat it as a secondary analysis.
 
-To describe the size of the difference, we compute average adjusted purchase probabilities: we set every session to a given visitor type and browsing time, keep its other covariates, average the predicted probabilities, and take the new-minus-returning difference. Intervals come from 1,000 draws of the coefficients from their estimated asymptotic normal distribution (Gelman & Hill, 2007). The plan specified bootstrap intervals; with 12,245 sessions the normal approximation should be adequate and is much faster, so we used simulation instead.
+To describe the size of the difference, we compute average adjusted purchase probabilities: we set every session to a given visitor type and browsing time, keep its other covariates, average the predicted probabilities, and take the new-minus-returning difference. As the plan specified, intervals come from a nonparametric bootstrap: we resample sessions with replacement within each visitor type, refit the flexible model 1,000 times, and take pointwise 2.5th and 97.5th percentiles.
 
 ## Model assumptions
 
@@ -258,7 +277,7 @@ ci <- exp(cbind(coef(fits$M1), confint.default(fits$M1)))[show, ]
 pv <- summary(fits$M1)$coefficients[show, 4]
 knitr::kable(data.frame(
   Term = c("log(1 + seconds), returning visitors", "New visitor (at zero seconds)",
-           "New x log(1 + seconds)", "Product pages (per page)", "Weekend"),
+           "New × log(1 + seconds)", "Product pages (per page)", "Weekend"),
   OR = sprintf("%.3f", ci[, 1]), CI = sprintf("(%.3f, %.3f)", ci[, 2], ci[, 3]),
   p = fmt_p(pv)), booktabs = TRUE, align = "lrrr", row.names = FALSE,
   col.names = c("Term", "Odds ratio", "95% CI", "p-value"),
@@ -347,8 +366,15 @@ Table \ref{tab:tab3} turns the flexible model into odds ratios over ranges of br
 ```{r curves}
 set.seed(1393)
 # Average predicted probability (standardized over the sample's controls), with
-# 95% bands from 1,000 draws of the M5 coefficients (asymptotic normal).
-draws <- MASS::mvrnorm(1000, coef(fits$M5), vcov(fits$M5))
+# pointwise 95% percentile bands from a nonparametric bootstrap: resample sessions
+# with replacement within each visitor type and refit M5, 1,000 times.
+X5 <- model.matrix(fits$M5)
+by_group <- split(seq_len(nrow(a)), a$New)
+draws <- t(replicate(1000, {
+  i <- unlist(lapply(by_group, sample, replace = TRUE))
+  glm.fit(X5[i, ], a$y[i], family = binomial())$coefficients
+}))
+draws <- draws[complete.cases(draws), , drop = FALSE]
 grid <- seq(quantile(pos, .10), quantile(pos, .98), length.out = 40)
 avg_prob <- function(l, g) {
   nd <- a; nd$New <- g; nd$Z <- as.integer(l == 0)
@@ -366,7 +392,7 @@ m1_gap <- sapply(grid, function(l) {
 })
 ```
 
-```{r fig3, fig.height = 3.4, fig.cap = "Average adjusted purchase probability from the flexible model, setting every session to each visitor type and browsing time while keeping its other covariates (left), and the new-minus-returning difference (right). The dashed red line on the right is the same difference under the pre-specified model M1, whose two log-odds slopes are equal: most of the widening gap appears even without an interaction. Points labeled 0 are sessions with zero recorded time. The curves start at the 10th percentile of positive time. Bands are pointwise 95\\% simulation intervals. Page counts are held at their observed values, so the longest durations are an extrapolation for sessions with few pages."}
+```{r fig3, fig.height = 3.4, fig.cap = "Average adjusted purchase probability from the flexible model, setting every session to each visitor type and browsing time while keeping its other covariates (left), and the new-minus-returning difference (right). The dashed red line on the right is the same difference under the pre-specified model M1, whose two log-odds slopes are equal: most of the widening gap appears even without an interaction. Points labeled 0 are sessions with zero recorded time. The curves start at the 10th percentile of positive time. Bands are pointwise 95\\% bootstrap percentile intervals (1,000 resamples). Page counts are held at their observed values, so the longest durations are an extrapolation for sessions with few pages."}
 band <- function(m) apply(m, 2, quantile, c(.5, .025, .975))
 xs <- expm1(grid) / 60; x0 <- min(xs) * 0.4
 zero_axis <- function() { axis(1, at = c(x0, 2, 10, 50), labels = c("0", "2", "10", "50")); abline(v = sqrt(x0 * min(xs)), col = "grey70", lty = 3) }
@@ -542,7 +568,12 @@ The main challenge was the duration variable. Its many zeros looked like missing
 
 # References {-}
 
-Ai, C., & Norton, E. C. (2003). Interaction terms in logit and probit models. *Economics Letters, 80*(1), 123--129. https://doi.org/10.1016/S0165-1765(03)00032-6
+\begingroup
+\setlength{\leftskip}{0.25in}
+\setlength{\parindent}{-0.25in}
+\setlength{\parskip}{4pt}
+
+\noindent\hspace*{-0.25in}Ai, C., & Norton, E. C. (2003). Interaction terms in logit and probit models. *Economics Letters, 80*(1), 123--129. https://doi.org/10.1016/S0165-1765(03)00032-6
 
 Bastos, J. A., & Bernardes, M. I. (2024). Understanding online purchases with explainable machine learning. *Information, 15*(10), 587. https://doi.org/10.3390/info15100587
 
@@ -568,21 +599,23 @@ Sakar, C. O., Polat, S. O., Katircioglu, M., & Kastro, Y. (2019). Real-time pred
 
 Sakar, C., & Kastro, Y. (2018). *Online shoppers purchasing intention dataset* [Data set]. UCI Machine Learning Repository. https://doi.org/10.24432/C5F88Q
 
+\par\endgroup
+
 \newpage
 
 # Appendix {-}
 
 ```{r tabA1}
 v <- car::vif(fits$M0)
-knitr::kable(data.frame(Term = rownames(v), GVIF = v[, 1], df = v[, 2], adj = v[, 3]),
-  booktabs = TRUE, row.names = FALSE, digits = 2,
-  col.names = c("Term", "GVIF", "df", "GVIF^(1/(2 df))"),
+knitr::kable(data.frame(Term = term_label(rownames(v)), GVIF = v[, 1], df = v[, 2], adj = v[, 3]),
+  booktabs = TRUE, row.names = FALSE, digits = 2, escape = FALSE,
+  col.names = c("Term", "GVIF", "df", "$\\mathrm{GVIF}^{1/(2\\,\\mathrm{df})}$"),
   caption = "Generalized variance inflation factors for the baseline model M0.")
 ```
 
 ```{r tabA2}
 co <- summary(fits$M1)$coefficients
-knitr::kable(data.frame(Term = rownames(co), Estimate = co[, 1], SE = co[, 2],
+knitr::kable(data.frame(Term = term_label(rownames(co)), Estimate = co[, 1], SE = co[, 2],
                         OR = exp(co[, 1]), p = fmt_p(co[, 4])),
   booktabs = TRUE, row.names = FALSE, digits = 3,
   col.names = c("Term", "Estimate (log-odds)", "SE", "Odds ratio", "p-value"),
@@ -607,10 +640,10 @@ knitr::kable(data.frame(
 ```{r tabA4}
 co5 <- summary(fits$M5)$coefficients
 keep <- c("New", "Z", paste0("S", 1:4), flex_terms)
-knitr::kable(data.frame(Term = keep, Estimate = co5[keep, 1], SE = co5[keep, 2], p = fmt_p(co5[keep, 4])),
+knitr::kable(data.frame(Term = term_label(keep), Estimate = co5[keep, 1], SE = co5[keep, 2], p = fmt_p(co5[keep, 4])),
   booktabs = TRUE, row.names = FALSE, digits = 3,
   col.names = c("Term", "Estimate (log-odds)", "SE", "p-value"),
-  caption = "Duration and visitor-type coefficients of the flexible model M5 (controls omitted). S1 to S4 are the natural spline basis; individual spline coefficients are not directly interpretable, see Table \\ref{tab:tab3} and Figure \\ref{fig:fig3}.")
+  caption = "Duration and visitor-type coefficients of the flexible model M5 (controls omitted). Spline basis 1 to 4 are $B_1, \\dots, B_4$ from Section 3.2; individual spline coefficients are not directly interpretable, see Table \\ref{tab:tab3} and Figure \\ref{fig:fig3}.")
 ```
 
 ```{r figA1, fig.height = 3.2, fig.cap = "Cook's distance and leverage for the flexible model M5. No session has a Cook's distance near 0.5."}
