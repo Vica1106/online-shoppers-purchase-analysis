@@ -88,6 +88,7 @@ wald_p <- function(m, V, idx) {
   pchisq(W, length(idx), lower.tail = FALSE)
 }
 flex_terms <- grep("^New:", names(coef(fits$M5)), value = TRUE)
+shape_terms <- setdiff(flex_terms, "New:Z")
 
 
 ## ----tabdesc------------------------------------------------------------------
@@ -136,8 +137,10 @@ legend("topleft", c("Returning visitors", "New visitors"), col = cols, pch = c(1
 ## ----boot---------------------------------------------------------------------
 set.seed(1391)
 boot_lrt <- function(m0, m1, B = 1000) {
-  X0 <- model.matrix(fits[[m0]]); X1 <- model.matrix(fits[[m1]]); p0 <- fitted(fits[[m0]])
-  obs <- deviance(fits[[m0]]) - deviance(fits[[m1]])
+  if (is.character(m0)) m0 <- fits[[m0]]
+  if (is.character(m1)) m1 <- fits[[m1]]
+  X0 <- model.matrix(m0); X1 <- model.matrix(m1); p0 <- fitted(m0)
+  obs <- deviance(m0) - deviance(m1)
   sims <- replicate(B, {
     ys <- rbinom(length(p0), 1, p0)
     glm.fit(X0, ys, family = binomial())$deviance - glm.fit(X1, ys, family = binomial())$deviance
@@ -145,6 +148,12 @@ boot_lrt <- function(m0, m1, B = 1000) {
   (1 + sum(sims >= obs)) / (B + 1)
 }
 boot_p_lin <- boot_lrt("M0", "M1"); boot_p_flex <- boot_lrt("M4", "M5")
+boot_p_shape <- boot_lrt(m4z, fits$M5)
+# Parametric bootstrap interval for the ratio of odds ratios exp(beta4),
+# resampling outcomes from the fitted pre-specified model M1.
+X1 <- model.matrix(fits$M1); p1 <- fitted(fits$M1); j4 <- which(colnames(X1) == "L:New")
+b4_boot <- replicate(1000, glm.fit(X1, rbinom(length(p1), 1, p1), family = binomial())$coefficients[j4])
+ror_boot <- exp(quantile(b4_boot, c(.025, .975)))
 
 
 ## ----tab1---------------------------------------------------------------------
@@ -228,10 +237,17 @@ knitr::kable(seg, booktabs = TRUE, row.names = FALSE, align = "lrrr",
 
 
 ## ----curves-------------------------------------------------------------------
-# Average predicted probability (standardized over the sample's controls), with
-# 95% bands from 1,000 draws of the M5 coefficients (asymptotic normal).
 set.seed(1393)
-draws <- MASS::mvrnorm(1000, coef(fits$M5), vcov(fits$M5))
+# Average predicted probability (standardized over the sample's controls), with
+# pointwise 95% percentile bands from a nonparametric bootstrap: resample sessions
+# with replacement within each visitor type and refit M5, 1,000 times.
+X5 <- model.matrix(fits$M5)
+by_group <- split(seq_len(nrow(a)), a$New)
+draws <- t(replicate(1000, {
+  i <- unlist(lapply(by_group, sample, replace = TRUE))
+  glm.fit(X5[i, ], a$y[i], family = binomial())$coefficients
+}))
+draws <- draws[complete.cases(draws), , drop = FALSE]
 grid <- seq(quantile(pos, .10), quantile(pos, .98), length.out = 40)
 avg_prob <- function(l, g) {
   nd <- a; nd$New <- g; nd$Z <- as.integer(l == 0)
@@ -241,15 +257,20 @@ avg_prob <- function(l, g) {
   colMeans(plogis(X %*% t(draws)))
 }
 curve_sims <- lapply(0:1, function(g) sapply(c(0, grid), avg_prob, g = g))
+# Standardized probability gap under M0, which constrains the slopes to be equal.
+common_slope_gap <- sapply(grid, function(l) {
+  nd <- a; nd$L <- l; nd$New <- 1; p_new <- mean(predict(fits$M0, nd, type = "response"))
+  nd$New <- 0; p_new - mean(predict(fits$M0, nd, type = "response"))
+})
 
 
-## ----fig3, fig.height = 3.4, fig.cap = "Average adjusted purchase probability from the flexible model, setting every session to each visitor type and browsing time while keeping its other covariates (left), and the new-minus-returning difference (right). Points labeled 0 are sessions with zero recorded time. The curves start at the 10th percentile of positive time. Bands are pointwise 95\\% simulation intervals. Page counts are held at their observed values, so the longest durations are an extrapolation for sessions with few pages."----
+## ----fig3, fig.height = 3.4, fig.cap = "Average adjusted purchase probability from the flexible model, setting every session to each visitor type and browsing time while keeping its other covariates (left), and the new-minus-returning difference (right). The dashed red line on the right is the same difference under M0, which constrains the two log-odds slopes to be equal. Points labeled 0 are sessions with zero recorded time. The curves start at the 10th percentile of positive time. Bands are pointwise 95\\% bootstrap percentile intervals (1,000 resamples). Page counts are held at their observed values, so the longest durations are an extrapolation for sessions with few pages."----
 band <- function(m) apply(m, 2, quantile, c(.5, .025, .975))
 xs <- expm1(grid) / 60; x0 <- min(xs) * 0.4
 zero_axis <- function() { axis(1, at = c(x0, 2, 10, 50), labels = c("0", "2", "10", "50")); abline(v = sqrt(x0 * min(xs)), col = "grey70", lty = 3) }
 par(mfrow = c(1, 2), mar = c(4.2, 5.2, 1, 1))
 plot(NA, xlim = c(x0, max(xs)), ylim = c(0, 0.5), log = "x", xaxt = "n", yaxt = "n",
-     xlab = "Minutes on product pages (log scale)", ylab = "Purchase probability")
+     xlab = "Product-page minutes (log scale)", ylab = "Purchase probability")
 axis(2, at = seq(0, 0.5, 0.1), labels = paste0(seq(0, 50, 10), "%"), las = 1); zero_axis()
 for (g in 1:2) {
   bd <- band(curve_sims[[g]])
@@ -260,12 +281,15 @@ for (g in 1:2) {
 }
 legend("topleft", c("Returning", "New"), col = cols, lwd = 2, bty = "n")
 dif <- band(curve_sims[[2]] - curve_sims[[1]])
-plot(NA, xlim = c(x0, max(xs)), ylim = range(dif), log = "x", xaxt = "n", yaxt = "n",
-     xlab = "Minutes on product pages (log scale)", ylab = "")
+plot(NA, xlim = c(x0, max(xs)), ylim = range(dif, common_slope_gap), log = "x", xaxt = "n", yaxt = "n",
+     xlab = "Product-page minutes (log scale)", ylab = "")
 title(ylab = "New minus returning", line = 3.9)
 axis(2, at = pretty(dif), labels = paste0(100 * pretty(dif), " pp"), las = 1); zero_axis()
 polygon(c(xs, rev(xs)), c(dif[2, -1], rev(dif[3, -1])), col = "grey85", border = NA)
 lines(xs, dif[1, -1], lwd = 2); abline(h = 0, lty = 2)
+lines(xs, common_slope_gap, lwd = 2, lty = 2, col = "#B2182B")
+legend("bottomright", c("Flexible model M5", "M0 (equal slopes)"),
+       lty = c(1, 2), lwd = 2, col = c("black", "#B2182B"), bty = "n", cex = 0.8)
 points(x0, dif[1, 1], pch = 15)
 arrows(x0, dif[2, 1], x0, dif[3, 1], angle = 90, code = 3, length = 0.03)
 par(mfrow = c(1, 1))
@@ -279,8 +303,10 @@ gap_txt <- paste(gap_txt, "percentage points")
 ## ----tab4---------------------------------------------------------------------
 refit_tests <- function(dd, fs = forms) {
   f <- lapply(fs[c("M0", "M1", "M4", "M5")], glm, family = binomial, data = dd)
+  f4z <- glm(update(fs$M4, . ~ . + New:Z), family = binomial, data = dd)
   c(b4 = unname(coef(f$M1)["L:New"]),
     p_lin = anova(f$M0, f$M1, test = "LRT")$`Pr(>Chi)`[2],
+    p_shape = anova(f4z, f$M5, test = "LRT")$`Pr(>Chi)`[2],
     p_flex = anova(f$M4, f$M5, test = "LRT")$`Pr(>Chi)`[2])
 }
 drop_forms <- function(fs) lapply(fs, function(f) update(f, . ~ . - ProductRelated))
@@ -294,19 +320,18 @@ rows <- list(
   "Drop 20 largest Cook's distances (M5)" = refit_tests(a[-order(-cd5)[1:20], ]))
 rob <- do.call(rbind, rows)
 # Robust (sandwich) Wald tests on the full sample.
+V5r <- robust_vcov(fits$M5)
 rob <- rbind(rob, "Robust (HC0) Wald tests" = c(b4, wald_p(fits$M1, robust_vcov(fits$M1), "L:New"),
-                                                wald_p(fits$M5, robust_vcov(fits$M5), flex_terms)))
+                                                wald_p(fits$M5, V5r, shape_terms),
+                                                wald_p(fits$M5, V5r, flex_terms)))
 # Traffic source as a random intercept.
-g_forms <- lapply(forms[c("M0", "M1", "M4", "M5")], function(f)
-  update(f, . ~ . - Traffic + (1 | TrafficType)))
+g_forms <- lapply(c(forms[c("M0", "M1", "M4", "M5")], list(M4z = update(forms$M4, . ~ . + New:Z))),
+  function(f) update(f, . ~ . - Traffic + (1 | TrafficType)))
 gf <- lapply(g_forms, lme4::glmer, family = binomial, data = a)
 rob <- rbind(rob, "Traffic source as random intercept" =
   c(unname(lme4::fixef(gf$M1)["L:New"]), anova(gf$M0, gf$M1)$`Pr(>Chisq)`[2],
-    anova(gf$M4, gf$M5)$`Pr(>Chisq)`[2]))
-nf <- lapply(drop_forms(forms[c("M0", "M1", "M4", "M5")]), glm, family = binomial, data = a)
-rob <- rbind(rob, "Without page-count control" =
-  c(unname(coef(nf$M1)["L:New"]), anova(nf$M0, nf$M1, test = "LRT")$`Pr(>Chi)`[2],
-    anova(nf$M4, nf$M5, test = "LRT")$`Pr(>Chi)`[2]))
+    anova(gf$M4z, gf$M5)$`Pr(>Chisq)`[2], anova(gf$M4, gf$M5)$`Pr(>Chisq)`[2]))
+rob <- rbind(rob, "Without page-count control" = refit_tests(a, drop_forms(forms)))
 # Page count on the log scale or as a spline instead of linearly.
 pc_forms <- function(rhs) lapply(forms, function(f)
   update(f, as.formula(paste(". ~ . - ProductRelated +", rhs))))
@@ -337,13 +362,17 @@ knot_p <- sapply(1:5, function(nk) {
   k0_shape <- update(k0, . ~ . + New:Z)
   anova(k0_shape, k1, test = "LRT")$`Pr(>Chi)`[2]
 })
+# Knot-free check: penalized spline with a REML-smoothed difference curve for
+# new visitors, on sessions with positive recorded time.
+ap <- subset(a, Z == 0); ap$NewF <- ordered(ap$New)
+gam_fit <- mgcv::gam(y ~ NewF + s(L) + s(L, by = NewF) + ProductRelated + Month + Weekend + Traffic,
+                     family = binomial, data = ap, method = "REML")
+gam_p <- summary(gam_fit)$s.table[2, "p-value"]
 knitr::kable(data.frame(Check = rownames(rob), b4 = sprintf("%.3f", rob[, 1]),
-  p_lin = fmt_p(rob[, 2]), p_flex = fmt_p(rob[, 3])), booktabs = TRUE, row.names = FALSE,
-  align = "lrrr", col.names = c("Check", "Linear interaction estimate",
-                                "p: common slope (1 df)", "p: joint flexible test (5 df)"),
-  caption = "Robustness of both tests. The linear interaction estimate is on the log-odds scale.") -> k4
-k4s <- sub("\\centering", "\\centering\\footnotesize", k4, fixed = TRUE)  # fit the page width
-attributes(k4s) <- attributes(k4); k4s
+  p_lin = fmt_p(rob[, 2]), p_shape = fmt_p(rob[, 3]), p_flex = fmt_p(rob[, 4])),
+  booktabs = TRUE, row.names = FALSE, align = "lrrrr",
+  col.names = c("Check", "$\\hat\\beta_4$", "Slope", "Shape (4 df)", "Joint (5 df)"), escape = FALSE,
+  caption = "Robustness of the tests. $\\hat\\beta_4$ is the linear interaction estimate on the log-odds scale. The last three columns give p-values for the slope, shape, and joint interaction tests. The HC0 row uses Wald tests. The 1-df test is pre-specified. The 4-df and 5-df tests are exploratory.")
 
 
 ## ----split--------------------------------------------------------------------
@@ -371,7 +400,7 @@ half_power <- mean(replicate(200, {
 ## ----tabA1--------------------------------------------------------------------
 v <- car::vif(fits$M0)
 knitr::kable(data.frame(Term = term_label(rownames(v)), GVIF = v[, 1], df = v[, 2], adj = v[, 3]),
-  booktabs = TRUE, row.names = FALSE, digits = 2, escape = FALSE,
+  booktabs = TRUE, row.names = FALSE, digits = 2, escape = FALSE, position = "!hb",
   col.names = c("Term", "GVIF", "df", "$\\mathrm{GVIF}^{1/(2\\,\\mathrm{df})}$"),
   caption = "Generalized variance inflation factors for the baseline model M0.")
 
@@ -380,7 +409,7 @@ knitr::kable(data.frame(Term = term_label(rownames(v)), GVIF = v[, 1], df = v[, 
 co <- summary(fits$M1)$coefficients
 knitr::kable(data.frame(Term = term_label(rownames(co)), Estimate = co[, 1], SE = co[, 2],
                         OR = exp(co[, 1]), p = fmt_p(co[, 4])),
-  booktabs = TRUE, row.names = FALSE, digits = 3,
+  booktabs = TRUE, row.names = FALSE, digits = 3, position = "!hb",
   col.names = c("Term", "Estimate (log-odds)", "SE", "Odds ratio", "p-value"),
   caption = "All coefficients of the pre-specified model M1. Reference levels: returning visitor, February, weekday, traffic source 1.")
 
@@ -406,10 +435,10 @@ keep <- c("New", "Z", paste0("S", 1:4), flex_terms)
 knitr::kable(data.frame(Term = term_label(keep), Estimate = co5[keep, 1], SE = co5[keep, 2], p = fmt_p(co5[keep, 4])),
   booktabs = TRUE, row.names = FALSE, digits = 3,
   col.names = c("Term", "Estimate (log-odds)", "SE", "p-value"),
-  caption = "Duration and visitor-type coefficients of the flexible model M5 (controls omitted). S1 to S4 are the natural spline basis; individual spline coefficients are not directly interpretable, see Table \\ref{tab:tab3} and Figure \\ref{fig:fig3}.")
+  caption = "Duration and visitor-type coefficients of the flexible model M5 (controls omitted). Spline basis 1 to 4 are $B_1, \\dots, B_4$ from Section 3.2; individual spline coefficients are not directly interpretable, see Table \\ref{tab:tab3} and Figure \\ref{fig:fig3}.")
 
 
-## ----figA1, fig.height = 3.2, fig.cap = "Cook's distance and leverage for the flexible model M5. Table 5 reports the sensitivity check after removing the 20 sessions with the largest Cook's distances."----
+## ----figA1, fig.height = 3.2, fig.cap = "Cook's distance and leverage for the flexible model M5. Table 5 reports the check after refitting without the 20 sessions with the largest Cook's distances."----
 par(mfrow = c(1, 2), mar = c(4.2, 4.2, 1, 1))
 plot(cd5, pch = 16, cex = 0.4, col = cols[a$New + 1], xlab = "Session index", ylab = "Cook's distance")
 plot(hatvalues(fits$M5), cd5, pch = 16, cex = 0.4, col = cols[a$New + 1],
